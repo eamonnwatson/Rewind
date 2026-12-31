@@ -1,5 +1,6 @@
 """Getting data out: browser downloads and restores into the restore folder."""
 
+import logging
 import os
 import shutil
 import stat
@@ -14,9 +15,9 @@ from pathlib import Path
 
 from rewind.config import Settings
 from rewind.indexer import Indexer
-from rewind.restic import ResticError
 from rewind.store import Store
 
+log = logging.getLogger("rewind")
 CHUNK = 64 * 1024
 MAX_SELECTION = 1000
 SPARE_BYTES = 1024**3
@@ -33,10 +34,15 @@ class Download:
 
 
 def unique(folder: Path, name: str) -> Path:
+    """A path in folder that is not taken, numbering repeats and keeping within 255 bytes."""
     stem, suffix = os.path.splitext(name)
+    if len(suffix.encode()) > 32:
+        stem, suffix = name, ""
     candidate, number = folder / name, 2
     while candidate.exists() or candidate.is_symlink():
-        candidate = folder / f"{stem} ({number}){suffix}"
+        tail = f" ({number}){suffix}"
+        short = stem.encode()[: 255 - len(tail.encode())].decode(errors="ignore")
+        candidate = folder / f"{short}{tail}"
         number += 1
     return candidate
 
@@ -105,6 +111,7 @@ class Transfers:
         self.store = store
         self.indexer = indexer
         self.jobs: dict[str, dict] = {}
+        self.slots = threading.BoundedSemaphore(2)  # restic processes for downloads and restores
         self._one_restore = threading.Lock()
         self.tmp = settings.data_dir / "tmp"
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -134,7 +141,7 @@ class Transfers:
     # Fetching from restic ------------------------------------------------------
 
     def _dump(self, repo: str, snapshot_id: str, path: str, archive: str | None = None) -> Iterator[bytes]:
-        if not self.indexer.slots.acquire(timeout=60):
+        if not self.slots.acquire(timeout=60):
             raise TransferError("Rewind is busy, try again in a minute")
         try:
             process = self.indexer.restic(repo).dump(snapshot_id, path, archive)
@@ -149,7 +156,7 @@ class Transfers:
                     process.wait()
                 process.stdout.close()
         finally:
-            self.indexer.slots.release()
+            self.slots.release()
 
     def _place(
         self, repo: str, snapshot_id: str, entries: list[dict], folder: Path,
@@ -161,7 +168,7 @@ class Transfers:
             target = unique(folder, name)
             if entry["type"] == "dir":
                 target.mkdir()
-                with self.indexer.slots:
+                with self.slots:
                     restic.restore_folder(
                         snapshot_id, entry["path"], target,
                         lambda done, number=number: on_item((number + done) / len(entries)),
@@ -245,6 +252,7 @@ class Transfers:
                 )
                 open_up(folder, *owner)
                 job.update(state="done", progress=1.0)
-            except (ResticError, TransferError, OSError) as error:
+            except Exception as error:  # a job must never be left looking like it is running
+                log.warning("restore into %s failed: %s", folder.name, error, exc_info=True)
                 job.update(state="failed", error=str(error))
                 open_up(folder, *owner)

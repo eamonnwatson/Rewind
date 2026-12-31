@@ -10,33 +10,29 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from rewind import __version__
 from rewind.auth import LoginLimit, Sessions, verify_password
 from rewind.config import Settings
 from rewind.indexer import Indexer
-from rewind.store import Store
-from rewind.transfers import TransferError, Transfers
+from rewind.store import SnapshotGone, Store
+from rewind.transfers import MAX_SELECTION, TransferError, Transfers
+from rewind.web import ClosingStream, Guard
 
 STATIC = Path(__file__).parent / "static"
 COOKIE = "rewind_session"
 TICKET_SECONDS = 60
-HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store",
-}
 
 
 class Login(BaseModel):
-    password: str
+    password: str = Field(max_length=1024)
 
 
 class Selection(BaseModel):
-    paths: list[str]
+    paths: list[str] = Field(max_length=MAX_SELECTION)
 
 
 def create_app(settings: Settings, background: bool = True) -> FastAPI:
@@ -62,16 +58,16 @@ def create_app(settings: Settings, background: bool = True) -> FastAPI:
 
     app = FastAPI(title="Rewind", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.indexer = indexer
-
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        response = await call_next(request)
-        response.headers.update(HEADERS)
-        return response
+    app.state.transfers = transfers
+    app.add_middleware(Guard)
 
     @app.exception_handler(TransferError)
     async def transfer_error(request: Request, error: TransferError):
         return JSONResponse({"detail": str(error)}, status_code=400)
+
+    @app.exception_handler(SnapshotGone)
+    async def snapshot_gone(request: Request, error: SnapshotGone):
+        return JSONResponse({"detail": str(error)}, status_code=404)
 
     def signed_in(request: Request) -> str:
         token = request.cookies.get(COOKIE, "")
@@ -128,7 +124,7 @@ def create_app(settings: Settings, background: bool = True) -> FastAPI:
 
     @api.get("/session")
     def session(request: Request):
-        return {"csrf": sessions.csrf(request.cookies[COOKIE])}
+        return {"csrf": sessions.csrf(request.cookies[COOKIE]), "version": __version__}
 
     @api.post("/logout")
     def sign_out(request: Request, response: Response):
@@ -200,7 +196,7 @@ def create_app(settings: Settings, background: bool = True) -> FastAPI:
             raise HTTPException(404, "this download link has expired")
         prepared = transfers.download(*value[1:])
         disposition = f"attachment; filename*=UTF-8''{quote(prepared.name, safe='')}"
-        return StreamingResponse(
+        return ClosingStream(
             prepared.chunks(), media_type="application/octet-stream",
             headers={"Content-Disposition": disposition},
         )

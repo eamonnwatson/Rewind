@@ -16,10 +16,11 @@ STALE_LOCK_SECONDS = 30 * 60  # restic refreshes a live lock every few minutes
 
 
 class Indexer:
-    def __init__(self, settings: Settings, store: Store, slots: threading.Semaphore | None = None):
+    """Runs one restic command at a time, so downloads and restores never wait for a scan."""
+
+    def __init__(self, settings: Settings, store: Store):
         self.settings = settings
         self.store = store
-        self.slots = slots or threading.BoundedSemaphore(2)
         self.wake = threading.Event()
         self.busy = ""
         self._sync = threading.Lock()
@@ -51,22 +52,49 @@ class Indexer:
                 ages.append(age)
         return ages
 
+    def _failed(self, what: str, error: Exception) -> str:
+        """One bad repository or snapshot must never stop the rest of the scan."""
+        expected = isinstance(error, (ResticError, OSError))
+        log.warning("%s: %s", what, error, exc_info=not expected)
+        return str(error) or type(error).__name__
+
+    def _record(self, what: str, record, *args, **values) -> None:
+        try:
+            record(*args, **values)
+        except Exception:  # the database itself may be the problem
+            log.exception("%s: could not record the result", what)
+
     def sync_all(self) -> None:
+        """Index every repository's newest backup first, then work backwards."""
         with self._sync:
+            errors: dict[str, str] = {}
+            queues = {}
             for repo in self.repos():
                 try:
-                    self._sync_repo(repo)
-                    self.store.set_repo_error(repo, "")
-                except (ResticError, OSError) as error:
-                    log.warning("%s: %s", repo, error)
-                    self.store.set_repo_error(repo, str(error))
-                finally:
-                    self.busy = ""
+                    self._refresh_catalog(repo)
+                    queues[repo] = [s["id"] for s in self.store.snapshots(repo)]
+                except Exception as error:
+                    self._record(repo, self.store.set_repo_error, repo, self._failed(repo, error))
+            for depth in range(max(map(len, queues.values()), default=0)):
+                for repo, queue in queues.items():
+                    if depth >= len(queue):
+                        continue
+                    try:
+                        self._index(repo, queue[depth])
+                        self._compare(repo)
+                    except Exception as error:
+                        errors[repo] = self._failed(repo, error)
+            for repo in queues:
+                try:
+                    self._compare(repo)
+                except Exception as error:
+                    errors[repo] = self._failed(repo, error)
+                self._record(repo, self.store.set_repo_error, repo, errors.get(repo, ""))
+            self.busy = ""
 
-    def _sync_repo(self, repo: str) -> None:
+    def _refresh_catalog(self, repo: str) -> None:
         if not (self.settings.secrets_dir / repo).is_file():
             raise ResticError("no password file for this repository")
-        restic = self.restic(repo)
         on_disk = {
             f.name for f in (self.settings.repos_dir / repo / "snapshots").iterdir()
             if SNAPSHOT_FILE.fullmatch(f.name)
@@ -75,56 +103,63 @@ class Indexer:
         for gone in known - on_disk:
             self.store.remove_snapshot(repo, gone)
         if on_disk - known or not known:
-            with self.slots:
-                for meta in restic.snapshots():
-                    self.store.add_snapshot(repo, meta)
-        self._index_pending(repo, restic)
-        self._compare(repo, restic)
+            for meta in self.restic(repo).snapshots():
+                self.store.add_snapshot(repo, meta)
 
-    def _index_pending(self, repo: str, restic: Restic) -> None:
-        for snapshot in self.store.snapshots(repo):
-            if snapshot["state"] == "ready" and self.store.index_file(repo, snapshot["id"]).exists():
-                continue
-            self.busy = f"Indexing {repo} {snapshot['id'][:8]}"
-            try:
-                with self.slots:
-                    files, size = self.store.write_index(repo, snapshot["id"], restic.ls(snapshot["id"]))
-            except (ResticError, OSError) as error:
-                log.warning("%s %s: %s", repo, snapshot["id"][:8], error)
-                self.store.update_snapshot(repo, snapshot["id"], state="error", error=str(error))
-                continue
-            self.store.update_snapshot(
-                repo, snapshot["id"], state="ready", error="", compared_to=None,
-                total_files=files, total_bytes=size,
+    def _index(self, repo: str, snapshot_id: str) -> None:
+        snapshot = self.store.snapshot(repo, snapshot_id)
+        if not snapshot:
+            return
+        if snapshot["state"] == "ready" and self.store.index_file(repo, snapshot_id).exists():
+            return
+        what = f"{repo} {snapshot_id[:8]}"
+        self.busy = f"Indexing {what}"
+        try:
+            files, size = self.store.write_index(repo, snapshot_id, self.restic(repo).ls(snapshot_id))
+        except Exception as error:
+            self._record(
+                what, self.store.update_snapshot, repo, snapshot_id,
+                state="error", error=self._failed(what, error),
             )
+            return
+        self.store.update_snapshot(
+            repo, snapshot_id, state="ready", error="", compared_to=None,
+            total_files=files, total_bytes=size,
+        )
 
-    def _compare(self, repo: str, restic: Restic) -> None:
+    def _compare(self, repo: str) -> None:
         """Compare each snapshot with the one before it from the same machine and folders."""
-        previous: dict[tuple, str] = {}
+        previous: dict[tuple, dict] = {}
         for snapshot in reversed(self.store.snapshots(repo)):
+            series = (snapshot["hostname"], tuple(snapshot["paths"]))
+            before = previous.get(series)
+            if snapshot["state"] != "error":  # compare across a snapshot that cannot be read
+                previous[series] = snapshot
             if snapshot["state"] != "ready":
                 continue
-            series = (snapshot["hostname"], tuple(snapshot["paths"]))
-            before = previous.get(series, "")
-            previous[series] = snapshot["id"]
-            if snapshot["compared_to"] == before:
+            if before and before["state"] != "ready":
+                continue  # wait until the earlier one has been indexed
+            before_id = before["id"] if before else ""
+            if snapshot["compared_to"] == before_id:
                 continue
-            self.busy = f"Comparing {repo} {snapshot['id'][:8]}"
+            what = f"{repo} {snapshot['id'][:8]}"
+            self.busy = f"Comparing {what}"
             try:
-                with self.slots:
-                    diff = restic.diff(before, snapshot["id"]) if before else ()
-                    counts = self.store.write_changes(repo, snapshot["id"], before, diff)
-            except (ResticError, OSError) as error:
-                log.warning("%s %s: %s", repo, snapshot["id"][:8], error)
-                self.store.update_snapshot(repo, snapshot["id"], error=str(error))
+                diff = self.restic(repo).diff(before_id, snapshot["id"]) if before_id else ()
+                counts = self.store.write_changes(repo, snapshot["id"], before_id, diff)
+            except Exception as error:
+                self._record(
+                    what, self.store.update_snapshot, repo, snapshot["id"],
+                    error=self._failed(what, error),
+                )
                 continue
-            self.store.update_snapshot(repo, snapshot["id"], compared_to=before, error="", **counts)
+            self.store.update_snapshot(repo, snapshot["id"], compared_to=before_id, error="", **counts)
 
     def run_forever(self) -> None:
         while True:
             self.wake.clear()
             try:
                 self.sync_all()
-            except Exception:  # the scanner must outlive any single bad repository
+            except Exception:  # the scanner must outlive any failure
                 log.exception("scan failed")
             self.wake.wait(self.settings.scan_seconds)

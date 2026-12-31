@@ -13,6 +13,8 @@ PASSWORD = "test-password"
 class TestRepo:
     """A real restic repository under tmp_path/repos/<name>, plus its source tree."""
 
+    __test__ = False  # not a test, despite the name
+
     def __init__(self, root: Path, name: str = "laptop"):
         self.name = name
         self.path = root / "repos" / name
