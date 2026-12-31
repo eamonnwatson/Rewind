@@ -128,7 +128,7 @@ async function backups(current, repo) {
     h("div", { class: "bar" },
       latest ? h("a", { href: snapshotUrl(repo, latest.id, "browse") }, "Browse latest") : null),
     table(["When", "Folders backed up", "New", "Changed", "Removed", "Data added", "Took", ""], rows));
-  if (snapshots.some((s) => s.state === "pending")) {
+  if (snapshots.some((s) => s.state === "pending" || (s.state === "ready" && s.compared_to === null && !s.error))) {
     timer = setTimeout(guard(() => backups(current, repo)), 3000);
   }
 }
@@ -291,17 +291,26 @@ async function backup(current, repo, id, tab, params) {
       ? h("div", { class: "bar" },
         ["", "added", "modified", "removed"].map((k) =>
           h("button", { class: kind === k ? "on" : "", onclick: () => go({ kind: k }) }, k || "all")),
-        h("span", { class: "muted" }, compared
-          ? `Compared with the backup of ${when(compared.time)}`
-          : "No earlier backup of these folders, so everything counts as new"))
+        h("span", { class: "muted" }, comparisonNote(meta, compared)))
       : search
         ? h("div", { class: "muted" }, `Results for "${search}"`)
         : h("div", { class: "bar" }, h("span", {}, crumbs)),
     bar.node,
     listing,
-    first.rows.length ? null : h("p", { class: "muted" }, "Nothing here."),
+    first.rows.length || (changesTab && meta.compared_to === null)
+      ? null : h("p", { class: "muted" }, "Nothing here."),
     h("div", { class: "bar" }, more),
   ].filter(Boolean));
+  if (changesTab && meta.compared_to === null && !meta.error) timer = setTimeout(route, 3000);
+}
+
+function comparisonNote(meta, compared) {
+  if (meta.compared_to === null) {
+    return meta.error ? `Could not compare: ${meta.error}` : "Not compared yet. Rewind is still working on it.";
+  }
+  return compared
+    ? `Compared with the backup of ${when(compared.time)}`
+    : "No earlier backup of these folders, so everything counts as new";
 }
 
 // Restores --------------------------------------------------------------------
@@ -330,7 +339,9 @@ const route = guard(async () => {
   generation += 1;
   clearTimeout(timer);
   const current = generation;
-  csrf = (await api("/session")).csrf;
+  const session = await api("/session");
+  csrf = session.csrf;
+  $("version").textContent = session.version;
   $("actions").hidden = false;
   $("busy").textContent = "";
   const [location, query = ""] = window.location.hash.slice(1).split("?");
