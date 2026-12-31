@@ -41,6 +41,13 @@ def test_downloads_a_folder_as_zip(ready):
     download = transfers.download("laptop", second, [repo.inside("docs")])
     assert download.name == "docs.zip"
     names = zipfile.ZipFile(io.BytesIO(read(download))).namelist()
+    assert sorted(names) == ["docs/budget.txt", "docs/plan.txt"]
+
+
+def test_downloads_a_top_level_folder(ready):
+    repo, _, second, transfers = ready
+    top = "/" + repo.inside().split("/")[1]
+    names = zipfile.ZipFile(io.BytesIO(read(transfers.download("laptop", second, [top])))).namelist()
     assert any(n.endswith("docs/plan.txt") for n in names)
 
 

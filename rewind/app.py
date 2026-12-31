@@ -165,7 +165,7 @@ def create_app(settings: Settings, background: bool = True) -> FastAPI:
 
     @api.get(base)
     def snapshot(key: tuple = Depends(ready)):
-        return store.snapshot(*key)
+        return {**store.snapshot(*key), "start": store.start_folder(*key)}
 
     @api.get(base + "/files")
     def files(path: str = "/", offset: int = 0, key: tuple = Depends(ready)):

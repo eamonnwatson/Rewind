@@ -84,7 +84,13 @@ class Restic:
 
     def dump(self, snapshot_id: str, path: str, archive: str | None = None) -> subprocess.Popen:
         """Start writing a file (or, with archive="zip", a folder) to the process's stdout."""
-        options = ["-a", archive] if archive else []
+        options = []
+        if archive:
+            # Dump from the parent folder, so the archive does not repeat the whole path.
+            options = ["-a", archive]
+            parent, name = path.rsplit("/", 1)
+            if parent:
+                snapshot_id, path = f"{snapshot_id}:{parent}", f"/{name}"
         return subprocess.Popen(
             [*self._base, "dump", *options, snapshot_id, path],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self._environment(),

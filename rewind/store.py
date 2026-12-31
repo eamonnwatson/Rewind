@@ -198,6 +198,18 @@ class Store:
                 (path,), offset,
             )
 
+    def start_folder(self, repo: str, snapshot_id: str) -> str:
+        """Skip down through folders that only hold one other folder."""
+        path = "/"
+        with connect(self.index_file(repo, snapshot_id)) as db:
+            while True:
+                children = db.execute(
+                    "SELECT path, type FROM files WHERE parent = ? LIMIT 2", (path,)
+                ).fetchall()
+                if len(children) != 1 or children[0]["type"] != "dir":
+                    return path
+                path = children[0]["path"]
+
     def search(self, repo: str, snapshot_id: str, text: str, offset: int = 0) -> dict:
         with connect(self.index_file(repo, snapshot_id)) as db:
             return page(

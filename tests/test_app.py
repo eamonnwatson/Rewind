@@ -59,6 +59,13 @@ def test_logging_out_ends_the_session(site):
     assert client.get("/api/repos").status_code == 401
 
 
+def test_browsing_starts_at_the_backed_up_folder(site):
+    (repo, _, second), client = site
+    login(client)
+    snapshot = client.get(f"/api/repos/laptop/snapshots/{second}").json()
+    assert snapshot["start"] == repo.inside()
+
+
 def test_overview_and_browsing(site):
     (repo, first, second), client = site
     login(client)
