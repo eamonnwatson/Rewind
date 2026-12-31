@@ -44,7 +44,7 @@ def create_app(settings: Settings, background: bool = True) -> FastAPI:
         password_hash = settings.password_hash_file.read_text()
     except OSError:
         raise SystemExit(
-            f"No admin password. Create {settings.password_hash_file} with: python -m rewind hash-password"
+            f"No admin password. Create {settings.password_hash_file} with: python -m rewind set-password"
         ) from None
 
     store = Store(settings.data_dir)
