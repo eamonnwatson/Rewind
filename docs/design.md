@@ -15,17 +15,21 @@ Mount repositories one by one, never a parent folder that may hold other secrets
 ## How it works
 
 1. Every five minutes, compare the file names in each repository's `snapshots/` folder with the catalog.
-2. Index each new snapshot once with `restic ls`. Snapshots are immutable, so browsing needs no restic call.
+2. Index each new snapshot once with `restic ls`, newest first across all repositories. Snapshots
+   are immutable, so browsing needs no restic call.
 3. Compare it with the previous retained snapshot from the same host and folders using `restic diff`.
+   Anything restic prints as an error fails the comparison, which is retried on the next scan.
 4. When a snapshot is pruned, drop its index and redo the comparison that depended on it.
 
-At most two restic processes used for indexing, restores and downloads run at once.
+The scan runs one restic process at a time. Downloads and restores share two more, so neither
+side waits for the other.
 
 ## Security
 
 - One admin password (scrypt), server-side sessions, CSRF token, login rate limit.
+- Request bodies are limited before they are read: 4 KB for login, 2 MB elsewhere.
 - File names from backups are untrusted: the interface only ever adds them as text.
-- Downloads are always sent as attachments.
+- Downloads are always sent as attachments. A client that stops reading is cut off.
 - The container runs as root to read root-owned repositories; drop all capabilities except
   `CHOWN`, `DAC_OVERRIDE` and `FOWNER`.
 - Plain HTTP. Keep it on a trusted network or behind a TLS proxy. Do not forward the port.
@@ -39,3 +43,5 @@ At most two restic processes used for indexing, restores and downloads run at on
   make that operation fail. Try again.
 - Symbolic links are restored only as part of their folder, and are left out of multi-item zips.
 - Sessions and the list of restores are held in memory and clear on restart.
+- File names that are not valid UTF-8 (possible on Linux) cannot be told apart or restored singly.
+- Each retained snapshot has its own index, so disk use grows with files times snapshots.

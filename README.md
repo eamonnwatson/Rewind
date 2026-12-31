@@ -31,6 +31,27 @@ Python 3.13, FastAPI, SQLite, plain HTML and JavaScript, and restic 0.20.0 in on
 | `docs/design.md` | Design decisions and limits |
 | `deploy/` | Unraid container template |
 
+## First run
+
+Build the image, then set the password once. This needs `/secrets` writable, so it is a
+one-off container rather than a command inside the running one:
+
+```bash
+docker build -t rewind:local .
+docker run --rm -it -v /path/to/secrets:/secrets rewind:local set-password
+```
+
+Put each repository's password in `/path/to/secrets/<name>` (mode 600), where `<name>`
+matches the folder the repository is mounted at under `/repos`. The Unraid template in
+`deploy/` has the mounts and container limits.
+
+The first scan indexes each repository's newest backup first, then works backwards, so
+recent backups are usable while older ones are still being read.
+
+## Versions
+
+`MAJOR.MINOR.YYDDD`: the last part is the year and day of year of the release.
+
 ## Development
 
 Needs Python 3.13 or newer and a `restic` binary on `PATH` (or set `RESTIC_BIN`).

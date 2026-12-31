@@ -8,7 +8,7 @@
   <WebUI>http://[IP]:[PORT:8020]/</WebUI>
   <Overview>Browse, compare and restore restic backups. Repositories are mounted read-only.</Overview>
   <Category>Backup:</Category>
-  <ExtraParams>--memory=1g --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges</ExtraParams>
+  <ExtraParams>--memory=1536m --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges</ExtraParams>
   <Config Name="Web port" Target="8020" Default="8020" Mode="tcp" Type="Port" Display="always" Required="true">8020</Config>
   <Config Name="Repository 1" Target="/repos/repo1" Default="" Mode="ro" Type="Path" Display="always" Required="true"></Config>
   <Config Name="Repository 2" Target="/repos/repo2" Default="" Mode="ro" Type="Path" Display="always" Required="false"></Config>

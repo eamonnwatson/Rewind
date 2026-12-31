@@ -6,13 +6,14 @@ ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9
 ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl bzip2 \
- && case "$TARGETARCH" in \
+ && arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+ && case "$arch" in \
       amd64) sum="$RESTIC_SHA256_AMD64" ;; \
       arm64) sum="$RESTIC_SHA256_ARM64" ;; \
-      *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac \
  && curl -fsSLo /tmp/restic.bz2 \
-      "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${TARGETARCH}.bz2" \
+      "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2" \
  && echo "$sum  /tmp/restic.bz2" | sha256sum -c - \
  && bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic \
  && chmod 0755 /usr/local/bin/restic
