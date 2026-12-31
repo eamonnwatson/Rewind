@@ -94,6 +94,18 @@ def test_restored_files_are_readable_by_the_share_group(repo, settings):  # noqa
     assert int(restored.stat().st_mtime) == 1_700_000_000
 
 
+def test_extended_attributes_are_not_restored(repo, settings):  # noqa: F811
+    # macOS attributes cannot be written on Linux and would make the whole restore fail.
+    file = repo.write("folder/tagged.txt", "x")
+    os.setxattr(file, "user.rewind", b"1")
+    snapshot = repo.backup()
+    store, indexer = build(settings)
+    transfers = Transfers(settings, store, indexer)
+    job = finished(transfers, transfers.restore("laptop", snapshot, [repo.inside("folder")]))
+    assert job["state"] == "done"
+    assert os.listxattr(settings.restores_dir / job["folder"] / "folder/tagged.txt") == []
+
+
 def test_two_items_with_the_same_name_are_both_kept(repo, settings):  # noqa: F811
     repo.write("a/notes.txt", "from a")
     repo.write("b/notes.txt", "from b")

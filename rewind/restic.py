@@ -101,6 +101,8 @@ class Restic:
     ) -> None:
         """Restore the contents of one folder into target."""
         source = f"{snapshot_id}:{path}"
-        for message in self._lines("restore", "--json", source, "--target", str(target)):
+        # Restores land on a file share. macOS attributes cannot be written on Linux at all.
+        options = ["--exclude-xattr", "*", "--target", str(target)]
+        for message in self._lines("restore", "--json", source, *options):
             if on_progress and message.get("message_type") == "status":
                 on_progress(message.get("percent_done", 0.0))
