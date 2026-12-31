@@ -46,8 +46,12 @@ class Restic:
             raise _failure(done.returncode, done.stderr)
         return done.stdout
 
-    def _lines(self, *args: str) -> Iterator[dict]:
-        """Stream JSON lines. Raises after the last line if restic failed."""
+    def _lines(self, *args: str, quiet: bool = False) -> Iterator[dict]:
+        """Stream JSON lines. Raises after the last line if restic failed.
+
+        With quiet=True anything on stderr is a failure too: `diff` reports data it could
+        not load there and still exits 0, which would look like "nothing changed".
+        """
         with tempfile.TemporaryFile("w+") as errors:
             process = subprocess.Popen(
                 [*self._base, *args],
@@ -58,9 +62,11 @@ class Restic:
                 for line in process.stdout:
                     if line.startswith("{"):
                         yield json.loads(line)
-                if process.wait():
-                    errors.seek(0)
-                    raise _failure(process.returncode, errors.read())
+                code = process.wait()
+                errors.seek(0)
+                complaints = errors.read()
+                if code or (quiet and complaints.strip()):
+                    raise _failure(code, complaints)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -77,7 +83,7 @@ class Restic:
 
     def diff(self, older_id: str, newer_id: str) -> Iterator[tuple[str, str, bool]]:
         """Yield (path, modifier, is_directory) for everything that differs."""
-        for message in self._lines("diff", "--json", older_id, newer_id):
+        for message in self._lines("diff", "--json", older_id, newer_id, quiet=True):
             if message.get("message_type") == "change":
                 path = message["path"]
                 yield path.rstrip("/") or "/", message["modifier"], path.endswith("/")
