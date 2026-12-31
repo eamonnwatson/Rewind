@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>rewind</Name>
+  <Repository>rewind:local</Repository>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <WebUI>http://[IP]:[PORT:8020]/</WebUI>
+  <Overview>Browse, compare and restore restic backups. Repositories are mounted read-only.</Overview>
+  <Category>Backup:</Category>
+  <ExtraParams>--memory=1g --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges</ExtraParams>
+  <Config Name="Web port" Target="8020" Default="8020" Mode="tcp" Type="Port" Display="always" Required="true">8020</Config>
+  <Config Name="Repository 1" Target="/repos/repo1" Default="" Mode="ro" Type="Path" Display="always" Required="true"></Config>
+  <Config Name="Repository 2" Target="/repos/repo2" Default="" Mode="ro" Type="Path" Display="always" Required="false"></Config>
+  <Config Name="Repository 3" Target="/repos/repo3" Default="" Mode="ro" Type="Path" Display="always" Required="false"></Config>
+  <Config Name="Secrets" Target="/secrets" Default="/mnt/user/appdata/rewind/secrets" Mode="ro" Type="Path" Display="always" Required="true">/mnt/user/appdata/rewind/secrets</Config>
+  <Config Name="Index and cache" Target="/data" Default="/mnt/user/appdata/rewind/data" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/rewind/data</Config>
+  <Config Name="Restores" Target="/restores" Default="" Mode="rw" Type="Path" Display="always" Required="true"></Config>
+</Container>
