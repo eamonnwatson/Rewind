@@ -290,7 +290,8 @@ async function backup(current, repo, id, tab, params) {
     changesTab
       ? h("div", { class: "bar" },
         ["", "added", "modified", "removed"].map((k) =>
-          h("button", { class: kind === k ? "on" : "", onclick: () => go({ kind: k }) }, k || "all")),
+          h("button", { class: kind === k ? "on" : "", title: k === "modified" ? "Size or modified time differs" : null,
+            onclick: () => go({ kind: k }) }, k || "all")),
         h("span", { class: "muted" }, comparisonNote(meta, compared)))
       : search
         ? h("div", { class: "muted" }, `Results for "${search}"`)
@@ -309,7 +310,7 @@ function comparisonNote(meta, compared) {
     return meta.error ? `Could not compare: ${meta.error}` : "Not compared yet. Rewind is still working on it.";
   }
   return compared
-    ? `Compared with the backup of ${when(compared.time)}`
+    ? `Compared with the backup of ${when(compared.time)}. Modified means the size or time differs.`
     : "No earlier backup of these folders, so everything counts as new";
 }
 

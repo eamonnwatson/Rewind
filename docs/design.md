@@ -17,8 +17,9 @@ Mount repositories one by one, never a parent folder that may hold other secrets
 1. Every five minutes, compare the file names in each repository's `snapshots/` folder with the catalog.
 2. Index each new snapshot once with `restic ls`, newest first across all repositories. Snapshots
    are immutable, so browsing needs no restic call.
-3. Compare it with the previous retained snapshot from the same host and folders using `restic diff`.
-   Anything restic prints as an error fails the comparison, which is retried on the next scan.
+3. Compare it with the previous retained snapshot from the same host and folders, using the two
+   indexes. `restic diff` is not used: on a large repository it ran out of memory. A file is
+   modified when its type, size or modification time differs.
 4. When a snapshot is pruned, drop its index and redo the comparison that depended on it.
 
 The scan runs one restic process at a time. Downloads and restores share two more, so neither

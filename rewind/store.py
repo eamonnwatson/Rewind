@@ -43,6 +43,28 @@ def files_sql(schema: str = "main") -> str:
     )
 
 
+def compare_sql(kind: str, here: str, there: str) -> str:
+    """Rows for the changes table: entries of one index set against another.
+
+    "added" and "removed" are what `here` has and `there` lacks. "modified" is what both
+    have but which differs. Folders are never modified, only added or removed.
+    """
+    path = "CASE WHEN d.path = '/' THEN '/' || f.name ELSE d.path || '/' || f.name END"
+    joins = (
+        f" FROM {here}.files f JOIN {here}.folders d ON d.id = f.folder"
+        f" LEFT JOIN {there}.folders e ON e.path = d.path"
+        f" LEFT JOIN {there}.files g ON g.folder = e.id AND g.name = f.name"
+    )
+    if kind != "modified":
+        return f"SELECT {path}, '{kind}', f.type, f.size, NULL {joins} WHERE g.name IS NULL"
+    return (
+        f"SELECT {path}, 'modified', f.type, f.size, g.size {joins}"
+        " WHERE g.name IS NOT NULL AND (f.type != g.type OR (f.type != 'dir' AND (f.size != g.size"
+        # The same instant can be written with another UTC offset, so compare times as times.
+        " OR (f.mtime != g.mtime AND julianday(f.mtime) IS NOT julianday(g.mtime)))))"
+    )
+
+
 def split(path: str) -> tuple[str, str]:
     parent, _, name = path.rpartition("/")
     return parent or "/", name
@@ -60,10 +82,9 @@ def like(text: str) -> str:
 
 @contextmanager
 def connect(file: Path, read_only: bool = False):
-    if read_only:  # never create an empty index in place of one that was just removed
-        db = sqlite3.connect(f"{Path(file).absolute().as_uri()}?mode=ro", uri=True, timeout=30)
-    else:
-        db = sqlite3.connect(file, timeout=30)
+    # Always a URI, so that a second index can be attached read-only.
+    mode = "ro" if read_only else "rwc"  # "ro" never recreates an index that was just removed
+    db = sqlite3.connect(f"{Path(file).absolute().as_uri()}?mode={mode}", uri=True, timeout=30)
     db.row_factory = sqlite3.Row
     db.create_function("fold", 1, fold, deterministic=True)
     try:
@@ -219,52 +240,27 @@ class Store:
             building.unlink(missing_ok=True)
         return files, total
 
-    def write_changes(self, repo: str, snapshot_id: str, previous_id: str, diff: Iterable[tuple]) -> dict:
-        """Store what differs from previous_id. With no previous snapshot nothing needs storing."""
-        # Read the whole comparison first: restic can be slow and readers must not wait for it.
-        differences = [(path, modifier) for path, modifier, _ in diff]
+    def write_changes(self, repo: str, snapshot_id: str, previous_id: str) -> dict:
+        """Store what differs from previous_id. With no previous snapshot nothing needs storing.
+
+        The two indexes are compared here rather than by `restic diff`, which needs more memory
+        than a NAS can spare on a large repository. A file counts as modified when its type,
+        size or modification time differs, which is how restic picks what to read again.
+        """
         with connect(self.index_file(repo, snapshot_id)) as db:
             if previous_id:
-                db.execute("ATTACH DATABASE ? AS previous", (str(self.index_file(repo, previous_id)),))
+                previous = self.index_file(repo, previous_id).absolute().as_uri() + "?mode=ro"
+                db.execute("ATTACH DATABASE ? AS previous", (previous,))
             db.execute("DELETE FROM main.changes")
-            for path, modifier in differences:
-                self._add_change(db, path, modifier)
             if previous_id:
+                db.execute(f"INSERT INTO main.changes {compare_sql('added', 'main', 'previous')}")
+                db.execute(f"INSERT INTO main.changes {compare_sql('modified', 'main', 'previous')}")
+                db.execute(f"INSERT INTO main.changes {compare_sql('removed', 'previous', 'main')}")
                 query = "SELECT kind, COUNT(*) FROM main.changes WHERE type != 'dir' GROUP BY kind"
             else:
                 query = "SELECT 'added', COUNT(*) FROM main.files WHERE type != 'dir'"
             counts = dict(db.execute(query).fetchall())
         return {kind: counts.get(kind, 0) for kind in ("added", "modified", "removed")}
-
-    @staticmethod
-    def _find(db: sqlite3.Connection, schema: str, path: str) -> sqlite3.Row | None:
-        parent, name = split(path)
-        return db.execute(
-            f"SELECT type, size FROM {schema}.files WHERE name = ?"
-            f" AND folder = (SELECT id FROM {schema}.folders WHERE path = ?)",
-            (name, parent),
-        ).fetchone()
-
-    def _add_change(self, db: sqlite3.Connection, path: str, modifier: str) -> None:
-        kind = {"+": "added", "-": "removed"}.get(modifier, "modified")
-        now = self._find(db, "main", path)
-        was = self._find(db, "previous", path)
-        shown = was if kind == "removed" else now
-        if shown is None:
-            return
-        db.execute(
-            "INSERT OR REPLACE INTO main.changes VALUES (?, ?, ?, ?, ?)",
-            (path, kind, shown["type"], shown["size"], was["size"] if was and kind == "modified" else None),
-        )
-        # restic does not list the contents when a file and a folder swap places.
-        if "T" in modifier:
-            for schema, inner in (("main", "added"), ("previous", "removed")):
-                db.execute(
-                    "INSERT OR REPLACE INTO main.changes"
-                    f" SELECT path, ?, type, size, NULL FROM ({files_sql(schema)}"
-                    " WHERE d.path = ? OR (d.path >= ? AND d.path < ?))",
-                    (inner, path, path + "/", path + "0"),  # "0" is the character after "/"
-                )
 
     # Reading an index ---------------------------------------------------------
 

@@ -21,16 +21,6 @@ def test_lists_every_entry_in_a_snapshot(two_backups, tmp_path):
     assert nodes[repo.inside("docs")]["type"] == "dir"
 
 
-def test_reports_changes_between_snapshots(two_backups, tmp_path):
-    repo, first, second = two_backups
-    changes = {path: modifier for path, modifier, _ in client(repo, tmp_path).diff(first, second)}
-    assert changes == {
-        repo.inside("docs/budget.txt"): "M",
-        repo.inside("docs/old notes.txt"): "-",
-        repo.inside("docs/plan.txt"): "+",
-    }
-
-
 def test_never_writes_a_lock_into_the_repository(two_backups, tmp_path):
     repo, _, second = two_backups
     locks = repo.path / "locks"

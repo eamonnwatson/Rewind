@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 from rewind.app import create_app
 from rewind.auth import hash_password
 from rewind.indexer import Indexer
-from rewind.restic import ResticError
 from rewind.store import SnapshotGone, Store
 from rewind.transfers import unique
 from rewind.web import ClosingStream
@@ -152,27 +151,42 @@ def test_snapshots_are_ordered_by_instant_not_by_text(tmp_path):
     assert [s["id"] for s in store.snapshots("r")] == ["london", "tokyo"]
 
 
-def test_a_comparison_that_cannot_read_the_data_is_an_error_not_no_changes(repo, settings):  # noqa: F811
-    repo.write("a/file", "one")
-    first = repo.backup()
-    before = set((repo.path / "data").glob("*/*"))
-    repo.write("a/file", "two, longer")
-    repo.write("a/other", "new")
-    second = repo.backup()
-    restic = Indexer(settings, Store(settings.data_dir)).restic("laptop")
-    restic._base.append("--no-cache")
-    hidden = 0
-    for pack in set((repo.path / "data").glob("*/*")) - before:
-        pack.rename(pack.with_suffix(".hidden"))
-        try:
-            found = list(restic.diff(first, second))
-        except ResticError:
-            hidden += 1
-        else:
-            assert found, "restic could not read the data, yet reported no changes"
-        finally:
-            pack.with_suffix(".hidden").rename(pack)
-    assert hidden
+def test_comparing_never_starts_restic(two_backups, settings, monkeypatch):  # noqa: F811
+    # `restic diff` ran out of memory on a real repository.
+    repo, _, second = two_backups
+    store, indexer = build(settings)
+    store.update_snapshot("laptop", second, compared_to=None)
+
+    def refuse(name):
+        raise AssertionError("restic was started")
+
+    monkeypatch.setattr(indexer, "restic", refuse)
+    indexer._compare("laptop")
+    assert changes(store, second)[repo.inside("docs/plan.txt")] == "added"
+
+
+def test_a_time_written_with_another_offset_is_not_a_change(tmp_path):
+    store = Store(tmp_path / "data")
+
+    def entry(name, mtime, size=1):
+        return {"path": f"/{name}", "type": "file", "size": size, "mtime": mtime}
+
+    store.write_index("r", "old", [
+        entry("same", "2026-03-01T09:00:00+09:00"),
+        entry("touched", "2026-03-01T09:00:00Z"),
+        entry("grown", "2026-03-01T09:00:00Z"),
+    ])
+    store.write_index("r", "new", [
+        entry("same", "2026-03-01T00:00:00Z"),
+        entry("touched", "2026-03-01T09:00:05Z"),
+        entry("grown", "2026-03-01T09:00:00Z", size=2),
+    ])
+    store.add_snapshot("r", {"id": "new", "time": "2026-03-02T00:00:00Z"})
+    counts = store.write_changes("r", "new", "old")
+    store.update_snapshot("r", "new", compared_to="old")
+    assert counts == {"added": 0, "modified": 2, "removed": 0}
+    rows = store.changes("r", "new")["rows"]
+    assert [(r["path"], r["previous_size"]) for r in rows] == [("/grown", 1), ("/touched", 1)]
 
 
 def test_reading_a_removed_snapshot_does_not_recreate_its_index(two_backups, settings):  # noqa: F811

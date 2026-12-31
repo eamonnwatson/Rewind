@@ -145,8 +145,7 @@ class Indexer:
             what = f"{repo} {snapshot['id'][:8]}"
             self.busy = f"Comparing {what}"
             try:
-                diff = self.restic(repo).diff(before_id, snapshot["id"]) if before_id else ()
-                counts = self.store.write_changes(repo, snapshot["id"], before_id, diff)
+                counts = self.store.write_changes(repo, snapshot["id"], before_id)
             except Exception as error:
                 self._record(
                     what, self.store.update_snapshot, repo, snapshot["id"],

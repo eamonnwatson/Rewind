@@ -15,6 +15,8 @@ class ResticError(Exception):
 
 
 def _failure(code: int, stderr: str) -> ResticError:
+    if code == -9:
+        return ResticError("restic was killed, most likely because it ran out of memory")
     detail = EXIT_CODES.get(code) or stderr.strip()[-500:] or f"restic exited with code {code}"
     return ResticError(detail)
 
@@ -46,12 +48,8 @@ class Restic:
             raise _failure(done.returncode, done.stderr)
         return done.stdout
 
-    def _lines(self, *args: str, quiet: bool = False) -> Iterator[dict]:
-        """Stream JSON lines. Raises after the last line if restic failed.
-
-        With quiet=True anything on stderr is a failure too: `diff` reports data it could
-        not load there and still exits 0, which would look like "nothing changed".
-        """
+    def _lines(self, *args: str) -> Iterator[dict]:
+        """Stream JSON lines. Raises after the last line if restic failed."""
         with tempfile.TemporaryFile("w+") as errors:
             process = subprocess.Popen(
                 [*self._base, *args],
@@ -62,11 +60,9 @@ class Restic:
                 for line in process.stdout:
                     if line.startswith("{"):
                         yield json.loads(line)
-                code = process.wait()
-                errors.seek(0)
-                complaints = errors.read()
-                if code or (quiet and complaints.strip()):
-                    raise _failure(code, complaints)
+                if process.wait():
+                    errors.seek(0)
+                    raise _failure(process.returncode, errors.read())
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -80,13 +76,6 @@ class Restic:
         for message in self._lines("ls", "--json", snapshot_id):
             if message.get("message_type", message.get("struct_type")) == "node":
                 yield message
-
-    def diff(self, older_id: str, newer_id: str) -> Iterator[tuple[str, str, bool]]:
-        """Yield (path, modifier, is_directory) for everything that differs."""
-        for message in self._lines("diff", "--json", older_id, newer_id, quiet=True):
-            if message.get("message_type") == "change":
-                path = message["path"]
-                yield path.rstrip("/") or "/", message["modifier"], path.endswith("/")
 
     def dump(self, snapshot_id: str, path: str, archive: str | None = None) -> subprocess.Popen:
         """Start writing a file (or, with archive="zip", a folder) to the process's stdout."""
