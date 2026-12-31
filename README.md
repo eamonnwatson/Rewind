@@ -62,3 +62,7 @@ python3 -m venv .venv
 .venv/bin/pytest
 .venv/bin/ruff check .
 ```
+
+## Licence
+
+[MIT](LICENSE)
